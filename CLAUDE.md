@@ -125,3 +125,13 @@ files. 7 states: idle, sleeping, curious, cooking, hungry, well-fed, fixated.
   volume) and `/tmp` are writable. Don't write files elsewhere at runtime.
 - Outbound URL fetches (recipe import, images) must pass `isSafeExternalUrl()` —
   SSRF protection rejects private/loopback addresses.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in this repo's GitHub Issues, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root, created as terms and decisions come up. See `docs/agents/domain.md`.
