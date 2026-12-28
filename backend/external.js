@@ -57,11 +57,14 @@ function planItems(db, planId) {
   `).all(planId);
 }
 
-// Map plan day_of_week (Snack Goblin uses 0=Mon..6=Sun) onto a real date
-// relative to the plan's week_start.
+// Map a plan item's day_of_week onto a real date. Both apps store 0=Sun..6=Sat
+// (like Date#getDay), but a plan runs Monday to Sunday, so its Sunday is the
+// last day of the week, not the first. Unscheduled meals and alternates have no
+// day, so they have no date either.
 function dateForDayOfWeek(weekStart, dow) {
+  if (dow == null) return null;
   const d = new Date(weekStart);
-  d.setDate(d.getDate() + (dow ?? 0));
+  d.setUTCDate(d.getUTCDate() + ((dow + 6) % 7));
   return d.toISOString().slice(0, 10);
 }
 
