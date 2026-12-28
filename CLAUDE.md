@@ -15,6 +15,9 @@ product constraint, not a suggestion.
 Backend (`backend/`):
 - `npm run dev` — run server with nodemon on port 3710
 - `npm start` — run server with plain node
+- `npm test` — API tests (`backend/tests/`). Each group starts the real server on a throwaway
+  database, with stand-ins for Supabase and the AI model. Run them before and after touching
+  `server.js`. A test marked `todo` describes a known bug, not a broken test
 
 Frontend (`frontend/`):
 - `npm run dev` — Vite dev server; proxies `/api` → `http://localhost:3710`
@@ -27,7 +30,7 @@ Full stack: run both dev servers; hit the Vite URL. The backend serves
 Docker: `docker-compose up --build` (multi-stage build — frontend compiled, then
 copied into the backend image; runs on container port 3710).
 
-There is no test suite, linter, or formatter configured.
+The frontend and mobile app have no tests yet, and no linter or formatter is configured.
 
 ## Architecture
 
