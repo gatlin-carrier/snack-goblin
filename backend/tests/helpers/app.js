@@ -75,10 +75,11 @@ async function waitUntilHealthy(baseUrl, child, logs) {
 }
 
 /**
- * @param {{ before?: (db: import('better-sqlite3').Database) => void }} options
+ * @param {{ before?: (db: import('better-sqlite3').Database) => void, TZ?: string }} options
  *   `before` runs against the empty database file before server.js opens it.
+ *   `TZ` is the server's time zone. It defaults to UTC, like the container.
  */
-async function startApp({ before } = {}) {
+async function startApp({ before, TZ = 'UTC' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snack-goblin-test-'));
   const dbPath = path.join(dir, 'test.db');
 
@@ -97,7 +98,7 @@ async function startApp({ before } = {}) {
     cwd: BACKEND_DIR,
     env: {
       PATH: process.env.PATH,
-      TZ: 'UTC',
+      TZ,
       NODE_ENV: 'test',
       PORT: String(port),
       DB_PATH: dbPath,

@@ -22,10 +22,13 @@ const supabase = (SUPABASE_URL && SUPABASE_KEY)
 // and backfill all NULL household_id rows. Idempotent — only runs once.
 const FOUNDER_EMAIL = ALLOWED[0] || null;
 
+// Order matters: account deletion empties these from first to last, and SQLite
+// won't delete a row that another row still points at. Shopping lists point at
+// plans, and plans and the cook log point at recipes, so recipes come last.
 const SCOPED_TABLES = [
-  'recipes', 'meal_plans', 'shopping_lists', 'pantry_items', 'equipment',
-  'preferences', 'allergen_exposures', 'cook_log', 'freezer_items',
-  'leftovers', 'first_foods', 'collections', 'plan_templates',
+  'shopping_lists', 'cook_log', 'meal_plans', 'plan_templates', 'collections',
+  'pantry_items', 'equipment', 'preferences', 'allergen_exposures',
+  'freezer_items', 'leftovers', 'first_foods', 'recipes',
 ];
 
 function bootstrapFounder(db, user, displayNameHint) {

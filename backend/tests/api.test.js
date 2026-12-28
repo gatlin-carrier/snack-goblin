@@ -1,25 +1,24 @@
 'use strict';
 
 // These tests describe what the API does today, so a refactor that changes it
-// by accident fails here. They are not a wish list. Tests marked `todo` are the
-// exception: each one describes a bug that exists now. They run, they fail, and
-// they don't turn the suite red. Drop the `todo` in the change that fixes it.
+// by accident fails here. They are not a wish list. To record a bug before it is
+// fixed, add a test marked `todo`: it runs and fails without turning the suite
+// red. Drop the `todo` in the change that fixes it.
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { startApp, seedRecipe, listen, closeServer, INTEGRATION_TOKEN } = require('./helpers/app');
+const { startApp, seedRecipe, listen, closeServer, USERS, INTEGRATION_TOKEN } = require('./helpers/app');
 
 const today = () => new Date().toISOString().slice(0, 10);
 
 /** Run a group of tests against one fresh app. */
-function withApp(name, define, { prepare } = {}) {
+function withApp(name, define, options) {
   describe(name, () => {
     const ctx = {};
     before(async () => {
-      Object.assign(ctx, await startApp());
+      Object.assign(ctx, await startApp(options));
       // The founder's first request creates household #1.
       await ctx.get('/api/household');
-      if (prepare) await prepare(ctx);
     });
     after(() => ctx.stop?.());
     define(ctx);
@@ -140,6 +139,15 @@ withApp('recipes', (app) => {
     await app.post('/api/preferences', { type: 'cuisine', name: 'Polish', preference: 'excluded' });
     const { body } = await app.get('/api/recipes/recommendations?meal_type=lunch');
     assert.deepEqual(body.map((r) => r.name), ['tacos']);
+  });
+
+  it('counts this month’s cooks, with and without a plan', async () => {
+    const { body: before } = await app.get('/api/batch-streak');
+    await app.get('/api/meal-plans/current');
+    await app.post(`/api/recipes/${seedRecipe(app.db)}/cooked`);
+    const { body } = await app.get('/api/batch-streak');
+    assert.equal(body.month_count, before.month_count + 1);
+    assert.deepEqual([body.year_count, body.last_30_days], [body.month_count, body.month_count]);
   });
 
   it('groups recipes into collections', async () => {
@@ -467,31 +475,119 @@ withApp('deleting an account', (app) => {
   });
 });
 
-withApp('known bugs', (app) => {
-  it('counts this month’s cooks when a plan exists', { todo: 'the count is dropped as soon as there is a plan, so the dashboard never shows it' }, async () => {
-    const recipe = seedRecipe(app.db);
-    await app.get('/api/meal-plans/current');
-    await app.post(`/api/recipes/${recipe}/cooked`);
-    assert.equal((await app.get('/api/batch-streak')).body.month_count, 1);
-  });
+// The server's own time zone must not change which day a meal lands on.
+for (const TZ of ['UTC', 'America/New_York', 'Asia/Tokyo']) {
+  withApp(`dates for Goblin Calendar, server in ${TZ}`, (app) => {
+    const asCalendar = { as: null, headers: { Authorization: `Bearer ${INTEGRATION_TOKEN}` } };
+    // day_of_week as both apps store it. The plan runs Monday 4 to Sunday 10 January 2027.
+    const WEEK = {
+      '2027-01-04': 1, '2027-01-05': 2, '2027-01-06': 3, '2027-01-07': 4, '2027-01-08': 5, '2027-01-09': 6, '2027-01-10': 0,
+    };
 
-  it('gives Goblin Calendar a Monday meal on Monday', { todo: 'both apps store Sunday as day 0, external.js reads day 0 as Monday, so meals land a day late' }, async () => {
-    // The test server runs in UTC, like the container. The time zone isn't the
-    // cause: the same day comes out wrong in US time zones too.
-    const plan = (await app.get('/api/meal-plans/current')).body;
-    await app.post(`/api/meal-plans/${plan.id}/items`, { recipe_id: seedRecipe(app.db, { name: 'monday dinner' }), day_of_week: 1 });
-    const { body } = await app.get(`/api/external/v1/meals?date=${plan.week_start}`, {
-      as: null, headers: { Authorization: `Bearer ${INTEGRATION_TOKEN}` },
+    it('puts each meal on its own day, with Sunday closing the week', async () => {
+      const { body: plan } = await app.post('/api/meal-plans', { week_start: '2027-01-04' });
+      const add = (name, day_of_week) => app.post(`/api/meal-plans/${plan.id}/items`, {
+        recipe_id: seedRecipe(app.db, { name }), day_of_week,
+      });
+      for (const [date, day] of Object.entries(WEEK)) await add(`for ${date}`, day);
+      await add('unscheduled');
+
+      const mealsOn = async (date) => (await app.get(`/api/external/v1/meals?date=${date}`, asCalendar)).body.meals.map((m) => m.name);
+      for (const date of Object.keys(WEEK)) assert.deepEqual(await mealsOn(date), [`for ${date}`]);
+      assert.deepEqual(await mealsOn('2027-01-03'), []);
+      assert.deepEqual(await mealsOn('2027-01-11'), []);
     });
-    assert.deepEqual(body.meals.map((m) => m.name), ['monday dinner']);
+
+    it('sends the prep reminder for the same day’s dinner', async () => {
+      const { body } = await app.get('/api/external/v1/prep-tasks?date=2027-01-10', asCalendar);
+      assert.deepEqual(body.tasks.map((t) => [t.label, t.leadMin]), [['Start for 2027-01-10', 20]]);
+    });
+  }, { TZ });
+}
+
+withApp('deleting the last account in a household', (app) => {
+  // Fill every kind of row for one household, straight in the database.
+  function fillHousehold(db, householdId, label, user_id = USERS.founder.id) {
+    const insert = (table, row) => {
+      const columns = Object.keys(row);
+      const sql = `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`;
+      return Number(db.prepare(sql).run(...Object.values(row)).lastInsertRowid);
+    };
+    const household_id = householdId;
+    const recipe_id = seedRecipe(db, { name: `${label} recipe`, household_id });
+    seedRecipe(db, { name: `${label} unused recipe`, household_id });
+    const meal_plan_id = insert('meal_plans', { week_start: '2027-01-04', household_id });
+    insert('meal_plan_items', { meal_plan_id, recipe_id, day_of_week: 1 });
+    const shopping_list_id = insert('shopping_lists', { meal_plan_id, household_id });
+    insert('shopping_list_items', { shopping_list_id, ingredient_name: `${label} leek` });
+    insert('cook_log', { recipe_id, household_id });
+    const collection_id = insert('collections', { name: `${label} collection`, household_id });
+    insert('collection_recipes', { collection_id, recipe_id });
+    const template_id = insert('plan_templates', { name: `${label} template`, household_id });
+    insert('plan_template_items', { template_id, recipe_id });
+    insert('pantry_items', { ingredient_name: `${label} rice`, household_id });
+    insert('equipment', { name: `${label} pan`, household_id });
+    insert('preferences', { type: 'cuisine', name: `${label} cuisine`, preference: 'liked', household_id });
+    insert('allergen_exposures', { allergen: `${label} allergen`, household_id });
+    insert('freezer_items', { recipe_name: `${label} frozen`, household_id });
+    insert('leftovers', { recipe_name: `${label} leftover`, household_id });
+    insert('first_foods', { food_name: `${label} food`, household_id });
+    insert('drink_log', { drink_type: 'milk', ounces: 4, user_id });
+    insert('goblin_chat', { user_id, role: 'user', content: label });
+    insert('user_passkeys', { user_id, credential_id: label, public_key: Buffer.from(label) });
+    insert('user_prefs', { user_id, energy_level: 'low' });
+    return { recipe_id, meal_plan_id };
+  }
+
+  // Every table except the three that belong to the whole server. Reading the
+  // names from the database means a table added later is checked too.
+  const SERVER_WIDE = ['settings', 'llm_configs', 'ingredient_prices'];
+  function dump(db) {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()
+      .map((t) => t.name).filter((name) => !SERVER_WIDE.includes(name));
+    return Object.fromEntries(tables.map((t) => [t, db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()]));
+  }
+
+  it('removes all of that household’s rows and nobody else’s', async () => {
+    const { db } = app;
+    db.prepare("INSERT INTO households (id, name, founder_user_id) VALUES (2, 'next door', 'someone-else')").run();
+    db.prepare("INSERT INTO household_members (household_id, user_id, email, role) VALUES (2, 'someone-else', 'neighbour@example.test', 'founder')").run();
+    fillHousehold(db, 2, 'theirs', 'someone-else');
+    const neighbours = dump(db);
+    for (const table of ['households', 'household_members']) {
+      neighbours[table] = neighbours[table].filter((row) => (row.household_id ?? row.id) === 2);
+    }
+    for (const [table, rows] of Object.entries(neighbours)) assert.ok(rows.length > 0, `${table} has a row to check`);
+
+    fillHousehold(db, 1, 'mine');
+    const { body } = await app.post('/api/account/delete', { confirm: 'DELETE MY ACCOUNT' });
+    assert.deepEqual(body, { ok: true, household_deleted: true, promoted: null });
+    assert.deepEqual(dump(db), neighbours);
   });
 
-  it('removes every recipe when a solo founder deletes their account', { todo: 'recipes are deleted before the plans that use them, so SQLite refuses the whole delete and every recipe stays' }, async () => {
-    const plan = (await app.get('/api/meal-plans/current')).body;
-    await app.post(`/api/meal-plans/${plan.id}/items`, { recipe_id: seedRecipe(app.db), day_of_week: 1 });
-    seedRecipe(app.db, { name: 'not in any plan' });
+  it('keeps a recipe that another household has planned', async () => {
+    const { db } = app;
+    // Signing in again gives the founder a new, empty household.
+    const { body: household } = await app.get('/api/household');
+    const mine = fillHousehold(db, household.id, 'second');
+    const theirPlan = db.prepare('SELECT id FROM meal_plans WHERE household_id = 2').get().id;
+    db.prepare('INSERT INTO meal_plan_items (meal_plan_id, recipe_id) VALUES (?, ?)').run(theirPlan, mine.recipe_id);
+
     const { body } = await app.post('/api/account/delete', { confirm: 'DELETE MY ACCOUNT' });
     assert.equal(body.household_deleted, true);
-    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM recipes').get().n, 0);
+    const left = db.prepare('SELECT name FROM recipes WHERE household_id = ?').all(household.id);
+    assert.deepEqual(left, [{ name: 'second recipe' }]);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM meal_plan_items WHERE recipe_id = ?').get(mine.recipe_id).n, 1);
+  });
+
+  it('changes nothing if a delete fails', async () => {
+    const { db } = app;
+    const { body: household } = await app.get('/api/household');
+    fillHousehold(db, household.id, 'third');
+    db.exec("CREATE TRIGGER refuse BEFORE DELETE ON equipment BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    const before = dump(db);
+    assert.equal((await app.post('/api/account/delete', { confirm: 'DELETE MY ACCOUNT' })).status, 500);
+    assert.deepEqual(dump(db), before);
+    db.exec('DROP TRIGGER refuse');
   });
 });

@@ -3034,6 +3034,19 @@ app.delete('/api/household/members/:memberId', (req, res) => {
   res.json(getHousehold(req.householdId));
 });
 
+// When account deletion empties these tables, the household's own references are
+// already gone. Whatever still points at one of its rows belongs to someone
+// else, and deleting that row would break their plan, so it stays.
+const KEEP_IF_USED_ELSEWHERE = {
+  meal_plans: 'AND id NOT IN (SELECT meal_plan_id FROM shopping_lists WHERE meal_plan_id IS NOT NULL)',
+  recipes: `AND id NOT IN (
+    SELECT recipe_id FROM meal_plan_items
+    UNION SELECT recipe_id FROM cook_log
+    UNION SELECT recipe_id FROM plan_template_items
+    UNION SELECT recipe_id FROM collection_recipes
+  )`,
+};
+
 // Self-service account deletion (Apple App Store §5.1.1(v) compliance).
 // Requires a typed confirmation phrase to guard against accidental clicks.
 //
@@ -3089,10 +3102,11 @@ app.post('/api/account/delete', (req, res) => {
         return;
       }
 
-      // Solo founder — wipe the household and every household-scoped row.
+      // Solo founder — wipe the household and every household-scoped row. If a
+      // delete fails, let it throw: the transaction rolls back and the caller
+      // hears about it, rather than being told that everything is gone.
       for (const t of SCOPED_TABLES) {
-        try { db.prepare(`DELETE FROM ${t} WHERE household_id = ?`).run(householdId); }
-        catch (err) { console.warn(`[account-delete] failed wiping ${t}:`, err.message); }
+        db.prepare(`DELETE FROM ${t} WHERE household_id = ? ${KEEP_IF_USED_ELSEWHERE[t] || ''}`).run(householdId);
       }
       // household_members has ON DELETE CASCADE on households, but be explicit
       // in case sqlite foreign-key enforcement is ever off in this build.
@@ -3389,7 +3403,7 @@ app.get('/api/batch-streak', (_req, res) => {
       best = Math.max(best, streak);
       prevWeek = plan.week_start;
     }
-    res.json({ streak, best });
+    res.json({ streak, best, month_count: monthCount, year_count: yearCount, last_30_days: last30 });
   } catch (err) { res.status(500).json({ error: safeError(err) }); }
 });
 
