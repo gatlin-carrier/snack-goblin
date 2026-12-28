@@ -5,6 +5,9 @@ frontend/dist
 **/.env
 *.md
 
+# Tests never run in the container
+backend/tests/
+
 # Never bake the dev SQLite DB into the image
 backend/data/
 *.db
